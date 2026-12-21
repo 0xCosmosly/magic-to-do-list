@@ -1,0 +1,15 @@
+{
+  "id": "chat-todos",
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/preview.png",
+    "assets/panel.png",
+    "assets/settings.png",
+    "assets/manual-form.png"
+  ],
+  "requirements": {
+    "paseo": ">=0.21.4"
+  },
+  "name": "Magic To-Do List",
+  "description": "Bookmark chat moments and let Full Auto add and complete important finished turns in a todo checklist in the right sidebar."
+}

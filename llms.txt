@@ -1,0 +1,8 @@
+# Magic To-Do List
+
+> Magic To-Do List is a Paseo plugin that bookmarks chat moments and lets Full Auto add and complete important finished turns in a todo checklist in the right sidebar.
+
+## Docs
+
+- [README](https://github.com/0xCosmosly/magic-to-do-list/blob/main/README.md): overview, install, usage, and agent notes
+- [OVERVIEW.md](https://github.com/0xCosmosly/magic-to-do-list/blob/main/OVERVIEW.md): Paseo plugin listing overview and data disclosures

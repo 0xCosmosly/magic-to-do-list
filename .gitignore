@@ -1,0 +1,5 @@
+node_modules/
+.rstack/
+.DS_Store
+*.log
+test-evidence/
