@@ -26,7 +26,13 @@ People using **Paseo** with AI agent chats who want a shared checklist of import
 
 ## Install
 
-Install directly from GitHub:
+From the [Paseo plugin gallery](https://paseo.sh/plugins/0xcosmosly/chat-todos):
+
+```bash
+paseo plugin add 0xcosmosly/chat-todos
+```
+
+Or directly from GitHub:
 
 ```bash
 paseo plugin add git:0xCosmosly/magic-to-do-list
