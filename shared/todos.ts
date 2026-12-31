@@ -121,6 +121,33 @@ export const addTodoFromMomentRpc = defineRpc({
   output: z.object({ todo: todoSchema }),
 });
 
+export const resolveRevealTargetRpc = defineRpc({
+  name: "chat-todos.resolve-reveal-target",
+  input: z.object({
+    agentId: z.string().min(1),
+    role: todoRoleSchema,
+    turnId: z.string().optional(),
+    messageId: z.string().optional(),
+    callId: z.string().optional(),
+    epoch: z.string().optional(),
+    seqStart: z.number().int().nonnegative().optional(),
+    seqEnd: z.number().int().nonnegative().optional(),
+    promptSeq: z.number().int().nonnegative().optional(),
+  }),
+  output: z.object({
+    target: z
+      .object({
+        role: todoRoleSchema,
+        domIds: z.array(z.string()),
+        turnId: z.string().optional(),
+        messageId: z.string().optional(),
+        seq: z.number().int().nonnegative().optional(),
+        promptSeq: z.number().int().nonnegative().optional(),
+      })
+      .nullable(),
+  }),
+});
+
 /** Ask the hidden helper to rank all open todos by overall importance. */
 export const rankTodosByImportanceRpc = defineRpc({
   name: "chat-todos.rank-importance",

@@ -67,14 +67,22 @@ export function assignMissingTodoServerIds(context: PluginHandlerContext): Promi
       console.warn("[chat-todos] couldn't list workspaces to tag todo hosts:", error);
     }
     try {
-      const listed = await context.paseo.agents.list({
-        filter: { includeArchived: true, includeBackground: true },
-        page: { limit: 200 },
-      });
-      for (const entry of listed.entries) {
-        agentIds.add(entry.agent.id);
-        const workspaceId = entry.agent.workspaceId;
-        if (workspaceId) workspaceIds.add(workspaceId);
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      for (let pageIndex = 0; pageIndex < 10; pageIndex += 1) {
+        const listed = await context.paseo.agents.list({
+          filter: { includeArchived: true, includeBackground: true },
+          page: cursor ? { limit: 200, cursor } : { limit: 200 },
+        });
+        for (const entry of listed.entries) {
+          agentIds.add(entry.agent.id);
+          const workspaceId = entry.agent.workspaceId;
+          if (workspaceId) workspaceIds.add(workspaceId);
+        }
+        const nextCursor = listed.pageInfo.nextCursor;
+        if (!listed.pageInfo.hasMore || !nextCursor || seenCursors.has(nextCursor)) break;
+        seenCursors.add(nextCursor);
+        cursor = nextCursor;
       }
     } catch (error) {
       console.warn("[chat-todos] couldn't list agents to tag todo hosts:", error);

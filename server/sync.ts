@@ -21,6 +21,7 @@ import {
 } from "../shared/sync";
 import { baseTitleOf, titleFieldsForSetting } from "../shared/title";
 import {
+  isStoreLoadFailed,
   listTodos,
   listTodoStore,
   mergeTodosFromShared,
@@ -332,20 +333,27 @@ async function readSidebarFile(): Promise<SidebarRead> {
   }
 }
 
+let sidebarWriteQueue: Promise<void> = Promise.resolve();
+
 async function writeSharedState(state: TodoSharedState): Promise<void> {
-  // Re-read right before writing so sidebar keys changed by another plugin are preserved.
-  const latest = await readSidebarFile();
-  if (latest.status === "invalid") {
-    throw new Error("Shared sidebar state file is temporarily unreadable.");
-  }
-  const file = latest.status === "ok" ? latest.file : null;
-  const baseObject = file?.object ?? {};
-  const data = { ...(file?.data ?? {}), [TODO_SYNC_KEY]: state };
-  const updatedAt = Math.max(Date.now(), (file?.updatedAt ?? 0) + 1);
-  await atomicWrite(
-    sidebarSyncPath(),
-    JSON.stringify({ ...baseObject, updatedAt, data }, null, 2) + "\n",
-  );
+  const run = async () => {
+    // Re-read right before writing so sidebar keys changed by another plugin are preserved.
+    const latest = await readSidebarFile();
+    if (latest.status === "invalid") {
+      throw new Error("Shared sidebar state file is temporarily unreadable.");
+    }
+    const file = latest.status === "ok" ? latest.file : null;
+    const baseObject = file?.object ?? {};
+    const data = { ...(file?.data ?? {}), [TODO_SYNC_KEY]: state };
+    const updatedAt = Math.max(Date.now(), (file?.updatedAt ?? 0) + 1);
+    await atomicWrite(
+      sidebarSyncPath(),
+      JSON.stringify({ ...baseObject, updatedAt, data }, null, 2) + "\n",
+    );
+  };
+  const next = sidebarWriteQueue.then(run, run);
+  sidebarWriteQueue = next.catch(() => {});
+  return next;
 }
 
 function parseSharedState(raw: unknown): TodoSharedState | null {
@@ -384,6 +392,7 @@ async function syncOnce(): Promise<void> {
     }
   } else {
     const local = await listTodoStore();
+    if (isStoreLoadFailed()) return;
     merged = { ...local, changed: false };
   }
 

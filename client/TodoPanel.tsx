@@ -40,6 +40,7 @@ import {
   clearCompletedRpc,
   rankTodosByImportanceRpc,
   removeTodoRpc,
+  resolveRevealTargetRpc,
   restoreClearedRpc,
   todosWatch,
   updateTodoRpc,
@@ -69,6 +70,21 @@ const TODO_TAG_COLORS: Record<TodoTag, string> = {
 };
 
 const AUTO_TYPING_WINDOW_MS = 4000;
+const NATIVE_TOAST_UPDATE_KEY = "chat-todos-bookmark-reveal";
+
+// Paseo's built-in toast accepts richer runtime options than the plugin's
+// narrow public toast type: a React node icon and a stable update key so the
+// same native toast can move from waiting to done.
+type NativeToastOptions = {
+  variant?: "default" | "info" | "success" | "warning" | "error";
+  durationMs?: number;
+  icon?: ReactNode;
+  updateKey?: string;
+};
+type NativeToastApi = {
+  show(message: ReactNode, options?: NativeToastOptions): void;
+  error(message: string): void;
+};
 const IMPORTANCE_RANK_CACHE_LIMIT = 24;
 const importanceRankCache = new Map<string, Record<string, number>>();
 const importanceRankInFlight = new Map<string, Promise<Record<string, number>>>();
@@ -272,14 +288,16 @@ export function TodoPanel({
     null,
   );
   const inFlightRankRef = useRef<string | null>(null);
+  const revealRequestRef = useRef(0);
   const focusedAgentIdRef = useRef<string | null>(null);
   const onSelectModeRef = useRef<(nextMode: TodoMode) => Promise<void>>(async () => {});
   const sortModeRef = useRef<"recent" | "importance">("recent");
   sortModeRef.current = sortMode;
   const reduceMotion = useReduceMotion();
-  const toast = useToast();
+  const toast = useToast() as unknown as NativeToastApi;
   const clearCompleted = useRpc(clearCompletedRpc);
   const rankImportance = useRpc(rankTodosByImportanceRpc);
+  const resolveRevealTarget = useRpc(resolveRevealTargetRpc);
   const settingsState = useSettings(todoSettings);
   if (settingsState.status === "ready") lastReadyMode = settingsState.values.mode;
   const mode: TodoMode =
@@ -595,6 +613,55 @@ export function TodoPanel({
     }
   }
 
+  async function revealTodo(todo: ChatTodo) {
+    const anchor = todo.anchor;
+    let ids = anchor.domIds;
+    let role = anchor.role;
+    let turnId = anchor.turnId;
+    let seq = anchor.seqStart;
+    let promptSeq = anchor.promptSeq;
+    if (anchor.role === "tool" && anchor.turnId) {
+      try {
+        const resolved = await Promise.race([
+          resolveRevealTarget({
+            agentId: anchor.agentId,
+            role: anchor.role,
+            ...(anchor.turnId ? { turnId: anchor.turnId } : {}),
+            ...(anchor.messageId ? { messageId: anchor.messageId } : {}),
+            ...(anchor.callId ? { callId: anchor.callId } : {}),
+            ...(anchor.epoch ? { epoch: anchor.epoch } : {}),
+            ...(anchor.seqStart !== undefined ? { seqStart: anchor.seqStart } : {}),
+            ...(anchor.seqEnd !== undefined ? { seqEnd: anchor.seqEnd } : {}),
+            ...(anchor.promptSeq !== undefined ? { promptSeq: anchor.promptSeq } : {}),
+          }),
+          new Promise<null>((resolve) => {
+            setTimeout(() => resolve(null), 2500);
+          }),
+        ]);
+        const target = resolved?.target;
+        if (target) {
+          ids = target.domIds;
+          role = target.role;
+          turnId = target.turnId ?? turnId;
+          seq = target.seq ?? seq;
+          promptSeq = target.promptSeq ?? promptSeq;
+        }
+      } catch {
+        // Fall back to the stored anchor row.
+      }
+    }
+    return revealMoment({
+      ids,
+      agentId: anchor.agentId,
+      role,
+      turnId,
+      seq,
+      promptSeq,
+      backgroundColor: theme.colors.surface2,
+      borderColor: theme.colors.accent,
+    });
+  }
+
   function openTodo(todo: ChatTodo) {
     const focusedAgentId = focusedAgentIdRef.current;
     const anchor = todo.anchor;
@@ -620,20 +687,42 @@ export function TodoPanel({
         ...(targetServerId ? { serverId: targetServerId } : {}),
       });
     }
-    void revealMoment({
-      ids: anchor.domIds,
-      agentId: anchor.agentId,
-      role: anchor.role,
-      turnId: anchor.turnId,
-      seq: anchor.seqStart,
-      promptSeq: anchor.promptSeq,
-      backgroundColor: theme.colors.surface2,
-      borderColor: theme.colors.accent,
-    }).then((found) => {
-      if (layout.platform === "web" && !found) {
-        toast.show("Couldn't scroll to this bookmark.", { variant: "info" });
-      }
-    });
+    const showProgress = layout.platform === "web";
+    const request = (revealRequestRef.current += 1);
+    if (showProgress) {
+      toast.show("Opening bookmark…", {
+        variant: "info",
+        durationMs: 15000,
+        icon: <TodoSpinner color="#60a5fa" size={18} />,
+        updateKey: NATIVE_TOAST_UPDATE_KEY,
+      });
+    }
+    void revealTodo(todo).then(
+      (found) => {
+        if (!showProgress || request !== revealRequestRef.current) return;
+        if (found) {
+          toast.show("Bookmark opened", {
+            variant: "success",
+            durationMs: 1600,
+            updateKey: NATIVE_TOAST_UPDATE_KEY,
+          });
+          return;
+        }
+        toast.show("Couldn't scroll to this bookmark.", {
+          variant: "info",
+          durationMs: 3000,
+          updateKey: NATIVE_TOAST_UPDATE_KEY,
+        });
+      },
+      () => {
+        if (!showProgress || request !== revealRequestRef.current) return;
+        toast.show("Couldn't scroll to this bookmark.", {
+          variant: "info",
+          durationMs: 3000,
+          updateKey: NATIVE_TOAST_UPDATE_KEY,
+        });
+      },
+    );
   }
 
   const allTodos = (todos ?? []).map((todo) => {

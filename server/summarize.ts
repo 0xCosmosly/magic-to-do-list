@@ -13,6 +13,11 @@ export type SummaryAgentConfig = {
 const SUMMARY_TIMEOUT_MS = 20_000;
 const MAX_SOURCE_CHARS = 4000;
 const MAX_REQUEST_CHARS = 2000;
+const HELPER_TOOL_POLICY = {
+  preapproved: [],
+  unmatched: "deny" as const,
+  denyMessage: "Do not use any tools. Reply with only the requested JSON object.",
+};
 
 const SYSTEM_PROMPT = [
   "You label bookmarked chat entries as short comeback todos.",
@@ -229,6 +234,7 @@ export async function evaluateAutoTodo(
         provider,
         ...(config.modeId ? { modeId: config.modeId } : {}),
         systemPrompt: AUTO_SYSTEM_PROMPT,
+        toolPolicy: HELPER_TOOL_POLICY,
       },
       cwd,
       background: true,
@@ -278,8 +284,8 @@ async function finalAssistantText(
 
 const ADDRESSAL_SYSTEM_PROMPT = [
   "You decide whether a user's new message in a chat addresses any existing open todo items from that same chat.",
-  "A todo is addressed when the user's message is about that todo's task or directly responds to the agent's work on it, such as feedback, corrections, follow-up questions, answers to the agent's questions, or next steps on the same work.",
-  "A todo is not addressed when the user changes the subject, starts unrelated work, or sends a generic greeting with no connection to that todo.",
+  "A todo is addressed when the user's message is relevant to that todo's task, ongoing work area, or project — including feedback, corrections, follow-up questions, answers to the agent's questions, next steps, or broader requests that encompass or affect the same feature, UI, or project.",
+  "A todo is not addressed only when the user clearly switches to an unrelated subject or sends a generic greeting with no connection to that todo.",
   "Reply with only a valid JSON object and no prose, markdown, or code fences.",
   "Do not use any tools.",
 ].join(" ");
@@ -289,6 +295,7 @@ export type AddressalCandidate = {
   title: string;
   summary?: string | null;
   tag?: TodoTag;
+  excerpt?: string | null;
 };
 
 export type AddressalSource = {
@@ -309,6 +316,7 @@ function addressalPromptFor(source: AddressalSource): string {
     lines.push(`${index + 1}. id: ${candidate.id}`);
     lines.push(`   title: ${clipForPrompt(candidate.title, 160)}`);
     if (candidate.summary?.trim()) lines.push(`   summary: ${clipForPrompt(candidate.summary, 300)}`);
+    if (candidate.excerpt?.trim()) lines.push(`   context: ${clipForPrompt(candidate.excerpt, 240)}`);
     if (candidate.tag) lines.push(`   tag: ${candidate.tag}`);
   });
   lines.push(
@@ -319,8 +327,8 @@ function addressalPromptFor(source: AddressalSource): string {
     '"""',
     "",
     "Rules:",
-    "- Mark addressed true only when the new message is about that todo's task or directly responds to the agent's work on it: feedback, a correction, an answer to the agent's question, a follow-up on the same task, a request to continue or change that work, or accepting/acknowledging that work.",
-    "- Mark addressed false when the message changes to a different subject, starts unrelated work, or is a generic greeting with no connection to that todo. When unsure, use false.",
+    "- Mark addressed true when the new message is relevant to that todo's task or directly responds to the agent's work on it: feedback, a correction, an answer to the agent's question, a follow-up on the same task, a request to continue, refine, or change that work, a broader request covering the same project/feature/UI (for example asking to restyle or polish everything in the same app after a UI todo), or accepting/acknowledging that work.",
+    "- Mark addressed false only when the message clearly changes to an unrelated subject, starts unrelated work on a different topic, or is a generic greeting with no connection to that todo.",
     "- Judge each todo independently.",
     "",
     "Return ONLY a JSON object with exactly this shape, including every todo id exactly once:",
@@ -396,6 +404,7 @@ export async function evaluateTodoAddressal(
         provider,
         ...(config.modeId ? { modeId: config.modeId } : {}),
         systemPrompt: ADDRESSAL_SYSTEM_PROMPT,
+        toolPolicy: HELPER_TOOL_POLICY,
       },
       cwd,
       background: true,
@@ -424,8 +433,8 @@ export async function evaluateTodoAddressal(
 
 const CLEANUP_SYSTEM_PROMPT = [
   "You review existing open todo items in a chat against the user messages that came after each todo, and decide which todos the user has already addressed.",
-  "A todo is already addressed when a later user message is about that todo's task or directly responds to the agent's work on it: feedback, a correction, an answer, a follow-up on the same task, a decision, or confirming/acknowledging that work.",
-  "A todo is not addressed when all later user messages are about a different subject or unrelated work.",
+  "A todo is already addressed when a later user message is relevant to that todo's task, ongoing work area, or project — including feedback, corrections, answers, follow-ups, decisions, broader requests that encompass or affect the same feature, UI, or project, or confirming/acknowledging that work.",
+  "A todo is not addressed only when all later user messages are clearly about an unrelated subject or different work.",
   "Reply with only a valid JSON object and no prose, markdown, or code fences.",
   "Do not use any tools.",
 ].join(" ");
@@ -445,6 +454,7 @@ function cleanupPromptFor(source: CleanupTodoSource): string {
     lines.push(`${index + 1}. id: ${candidate.id}`);
     lines.push(`   title: ${clipForPrompt(candidate.title, 160)}`);
     if (candidate.summary?.trim()) lines.push(`   summary: ${clipForPrompt(candidate.summary, 300)}`);
+    if (candidate.excerpt?.trim()) lines.push(`   context: ${clipForPrompt(candidate.excerpt, 240)}`);
     if (candidate.tag) lines.push(`   tag: ${candidate.tag}`);
   });
   lines.push("", "User messages that came after the todo(s), oldest to newest:");
@@ -454,8 +464,8 @@ function cleanupPromptFor(source: CleanupTodoSource): string {
   lines.push(
     "",
     "Rules:",
-    "- For each todo, mark addressed true if any later user message is about that todo's task or directly responds to the agent's work on it, including feedback, corrections, answers, follow-ups on the same task, decisions, or confirming/acknowledging that work.",
-    "- Mark addressed false if the later user messages are only about a different subject or unrelated work, with no connection to that todo. When unsure, use false.",
+    "- For each todo, mark addressed true if any later user message is relevant to that todo's task or directly responds to the agent's work on it, including feedback, corrections, answers, follow-ups on the same task, broader requests covering the same project/feature/UI, decisions, or confirming/acknowledging that work.",
+    "- Mark addressed false only if the later user messages are clearly about an unrelated subject or different work, with no connection to that todo.",
     "- Judge each todo independently.",
     "",
     "Return ONLY a JSON object with exactly this shape, including every todo id exactly once:",
@@ -486,6 +496,7 @@ export async function evaluateTodoCleanup(
         provider,
         ...(config.modeId ? { modeId: config.modeId } : {}),
         systemPrompt: CLEANUP_SYSTEM_PROMPT,
+        toolPolicy: HELPER_TOOL_POLICY,
       },
       cwd,
       background: true,
@@ -532,6 +543,7 @@ export async function generateTodoCopy(
         provider,
         ...(config.modeId ? { modeId: config.modeId } : {}),
         systemPrompt: SYSTEM_PROMPT,
+        toolPolicy: HELPER_TOOL_POLICY,
       },
       cwd,
       background: true,
@@ -659,6 +671,7 @@ export async function rankTodosByImportance(
         provider,
         ...(config.modeId ? { modeId: config.modeId } : {}),
         systemPrompt: IMPORTANCE_SYSTEM_PROMPT,
+        toolPolicy: HELPER_TOOL_POLICY,
       },
       cwd,
       background: true,

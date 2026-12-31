@@ -120,28 +120,49 @@ export function syncPendingActions(context: PluginHandlerContext): Promise<void>
   const paseo: PaseoApi = context.paseo;
   const run = async () => {
     try {
-      const result = await paseo.agents.list({
-        filter: { includeBackground: true, includeArchived: false },
-        page: { limit: 200 },
-      });
       const next = new Map<string, Set<string>>();
-      for (const [agentId, requests] of pendingByAgent) {
-        if ((agentRevisions.get(agentId) ?? 0) > startRevision) {
-          next.set(agentId, new Set(requests));
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      for (let pageIndex = 0; pageIndex < 10; pageIndex += 1) {
+        const result = await paseo.agents.list({
+          filter: { includeBackground: true, includeArchived: false },
+          page: cursor ? { limit: 200, cursor } : { limit: 200 },
+        });
+        for (const entry of result.entries) {
+          const agentId = entry.agent.id;
+          if ((agentRevisions.get(agentId) ?? 0) > startRevision) continue;
+          const requests = entry.agent.pendingPermissions ?? [];
+          if (requests.length > 0) {
+            next.set(agentId, new Set(requests.map((request) => request.id)));
+          }
+        }
+        const nextCursor = result.pageInfo.nextCursor;
+        if (!result.pageInfo.hasMore || !nextCursor || seenCursors.has(nextCursor)) break;
+        seenCursors.add(nextCursor);
+        cursor = nextCursor;
+      }
+      // Preserve live hook updates that arrived while the list call(s) were in flight.
+      for (const [agentId, rev] of agentRevisions) {
+        if (rev > startRevision) {
+          const live = pendingByAgent.get(agentId);
+          if (live && live.size > 0) {
+            next.set(agentId, new Set(live));
+          } else {
+            next.delete(agentId);
+          }
         }
       }
-      for (const entry of result.entries) {
-        const agentId = entry.agent.id;
-        if ((agentRevisions.get(agentId) ?? 0) > startRevision) continue;
-        const requests = entry.agent.pendingPermissions ?? [];
-        if (requests.length > 0) {
-          next.set(agentId, new Set(requests.map((request) => request.id)));
+      const stateChanged = !samePendingState(pendingByAgent, next);
+      if (stateChanged) {
+        pendingByAgent.clear();
+        for (const [agentId, requests] of next) pendingByAgent.set(agentId, requests);
+      }
+      for (const [agentId, rev] of agentRevisions) {
+        if (rev <= startRevision && !pendingByAgent.has(agentId)) {
+          agentRevisions.delete(agentId);
         }
       }
-      if (samePendingState(pendingByAgent, next)) return;
-      pendingByAgent.clear();
-      for (const [agentId, requests] of next) pendingByAgent.set(agentId, requests);
-      notifyPendingChanged();
+      if (stateChanged) notifyPendingChanged();
     } catch (error) {
       console.warn("[chat-todos] couldn't check Paseo pending prompts:", error);
     }

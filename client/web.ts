@@ -41,6 +41,7 @@ type ElementLike = {
   [key: string]: unknown;
   parentElement: ElementLike | null;
   firstElementChild: ElementLike | null;
+  nextElementSibling?: ElementLike | null;
   style: StyleLike;
   textContent: string | null;
   innerText?: string;
@@ -83,10 +84,12 @@ type WindowLike = {
 };
 type Fiber = {
   return?: Fiber;
+  alternate?: Fiber;
   child?: Fiber;
   sibling?: Fiber;
   memoizedProps?: unknown;
   memoizedState?: unknown;
+  updateQueue?: unknown;
 };
 
 declare const document: DocumentLike;
@@ -233,22 +236,110 @@ function contextFrom(propsList: Bag[]): ChatContext {
 
 const contextOf = (element: ElementLike): ChatContext => contextFrom(ancestorProps(fiberOf(element)));
 
+function jumpFnFromValue(value: unknown, depth = 0): ((seq: number) => void) | undefined {
+  if (depth > 2 || !value || typeof value !== "object") return undefined;
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length && index < 400; index += 1) {
+      const found = jumpFnFromValue(value[index], depth + 1);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  const obj = value as Bag;
+  if (
+    typeof obj.jumpToPrompt === "function" &&
+    typeof obj.reportReadingPosition === "function" &&
+    Array.isArray(obj.prompts)
+  ) {
+    return obj.jumpToPrompt as (seq: number) => void;
+  }
+  if (typeof obj.onJumpToPrompt === "function") {
+    return obj.onJumpToPrompt as (seq: number) => void;
+  }
+  return undefined;
+}
+
+function jumpFnFromHooks(fiber: Fiber): ((seq: number) => void) | undefined {
+  let hook = fiber.memoizedState as HookLike | undefined;
+  for (let count = 0; hook && typeof hook === "object" && count < 400; count += 1) {
+    const found = jumpFnFromValue(hook.memoizedState);
+    if (found) return found;
+    hook = hook.next;
+  }
+  return undefined;
+}
+
+/**
+ * React Compiler stores `useMemoCache` slots on `fiber.updateQueue.memoCache`
+ * (not in `memoizedState` hooks), so `useChatOutline`'s returned
+ * `{ prompts, activePrompt, jumpToPrompt, reportReadingPosition }` object shows
+ * up there. Every compiled component that calls `useChatOutline` has the
+ * handler here even though no hook state exposes it.
+ */
+function jumpFnFromMemoCache(fiber: Fiber): ((seq: number) => void) | undefined {
+  const visit = (candidate: Fiber | undefined): ((seq: number) => void) | undefined => {
+    const queue = bag(candidate?.updateQueue);
+    const cache = bag(queue.memoCache);
+    const data = cache.data;
+    if (!Array.isArray(data)) return undefined;
+    for (let bucket = 0; bucket < data.length && bucket < 200; bucket += 1) {
+      const slots = data[bucket];
+      if (!Array.isArray(slots)) continue;
+      for (let index = 0; index < slots.length && index < 400; index += 1) {
+        const found = jumpFnFromValue(slots[index]);
+        if (found) return found;
+      }
+    }
+    return undefined;
+  };
+  return visit(fiber) ?? visit(fiber.alternate);
+}
+
+function jumpFnFromFiber(fiber: Fiber): ((seq: number) => void) | undefined {
+  const fromProps = bag(fiber.memoizedProps).onJumpToPrompt;
+  if (typeof fromProps === "function") return fromProps as (seq: number) => void;
+  return jumpFnFromMemoCache(fiber) ?? jumpFnFromHooks(fiber);
+}
+
 function outlineJump(scroll: ElementLike, expectedAgentId: string): ((seq: number) => void) | undefined {
-  let root = fiberOf(scroll);
+  let prev = fiberOf(scroll);
+  let root = prev?.return;
+  // First walk the ancestor chain directly and check React hooks (including
+  // React Compiler memo-cache arrays) for `useChatOutline`'s return object:
+  // `{ prompts, activePrompt, jumpToPrompt, reportReadingPosition }`. This
+  // works even when `ChatOutlineRail` is not rendered (e.g. narrow window or
+  // rail inset 0).
   for (let depth = 0; root && depth < 35; depth += 1, root = root.return) {
-    const queue: Fiber[] = [root];
-    for (let index = 0; index < queue.length && index < 1800; index += 1) {
+    const fromFiber = jumpFnFromFiber(root);
+    if (fromFiber) {
+      const owner = contextFrom(ancestorProps(root));
+      if (!owner.agentId || owner.agentId === expectedAgentId) {
+        return fromFiber;
+      }
+    }
+  }
+  // Fallback: scan sibling subtrees for a mounted `ChatOutlineRail` prop while
+  // skipping `prev` (the large virtualized message list).
+  prev = fiberOf(scroll);
+  root = prev?.return;
+  for (let depth = 0; root && depth < 35; depth += 1, prev = root, root = root.return) {
+    const queue: Fiber[] = [];
+    for (let child = root.child; child; child = child.sibling) {
+      if (child !== prev) queue.push(child);
+    }
+    for (let index = 0; index < queue.length && index < 600; index += 1) {
       const node = queue[index];
       if (!node) continue;
-      const props = bag(node.memoizedProps);
-      if (typeof props.onJumpToPrompt === "function") {
+      const fromNode = jumpFnFromFiber(node);
+      if (fromNode) {
         const owner = contextFrom(ancestorProps(node));
         if (!owner.agentId || owner.agentId === expectedAgentId) {
-          return props.onJumpToPrompt as (seq: number) => void;
+          return fromNode;
         }
       }
-      if (node.child) queue.push(node.child);
-      if (node !== root && node.sibling) queue.push(node.sibling);
+      for (let child = node.child; child; child = child.sibling) {
+        if (child !== prev) queue.push(child);
+      }
     }
   }
   return undefined;
@@ -268,6 +359,48 @@ function visibleScrolls(): ElementLike[] {
 
 function visibleRow(element: ElementLike | null): boolean {
   return Boolean(element && element.getBoundingClientRect().height > 0);
+}
+
+function liveSeqFromItems(items: unknown, wanted: Set<string>): number | undefined {
+  if (!Array.isArray(items)) return undefined;
+  for (let index = 0; index < items.length; index += 1) {
+    const item = bag(items[index]);
+    const id = text(item.id) ?? "";
+    const sourceId = text(bag(item.source).id) ?? "";
+    if (!wanted.has(id) && !wanted.has(sourceId)) continue;
+    const seq = bag(item.timelineCursor).seq;
+    if (typeof seq === "number" && Number.isFinite(seq)) return seq;
+  }
+  return undefined;
+}
+
+/**
+ * Paseo sets `timelineCursor.seq` to the row's `seqEnd` (while `anchorSeq` is
+ * `seqStart`), and a saved todo's `seqStart`/`seqEnd` can lag behind the final
+ * `seqEnd` (especially for tool calls). Reading the loaded item's live
+ * `timelineCursor.seq` lets `jumpToPrompt` match and scroll/expand it exactly.
+ */
+function findLoadedSeq(scroll: ElementLike, ids: readonly string[]): number | undefined {
+  if (ids.length === 0) return undefined;
+  const wanted = new Set(ids);
+  const sampleRow = scroll.querySelector("[data-history-row-id]");
+  if (sampleRow) {
+    let fiber = fiberOf(sampleRow);
+    for (let depth = 0; fiber && depth < 10; depth += 1, fiber = fiber.return) {
+      const seq = liveSeqFromItems(bag(fiber.memoizedProps).items, wanted);
+      if (seq !== undefined) return seq;
+    }
+  }
+  let fiber = fiberOf(scroll);
+  for (let depth = 0; fiber && depth < 25; depth += 1, fiber = fiber.return) {
+    const props = bag(fiber.memoizedProps);
+    const seq =
+      liveSeqFromItems(props.head, wanted) ??
+      liveSeqFromItems(props.tail, wanted) ??
+      liveSeqFromItems(props.items, wanted);
+    if (seq !== undefined) return seq;
+  }
+  return undefined;
 }
 
 function findRow(scroll: ElementLike, ids: readonly string[]): ElementLike | null {
@@ -294,6 +427,26 @@ export type RevealMomentOptions = {
   borderColor: string;
 };
 
+function toolCallBody(row: ElementLike): ElementLike | null {
+  const badge = row.querySelector('[data-testid="tool-call-badge"]');
+  const button = badge?.querySelector("button");
+  const header = button?.parentElement;
+  const body = header?.nextElementSibling ?? null;
+  return body && body.getBoundingClientRect().height > 16 ? body : null;
+}
+
+function expandToolCall(row: ElementLike): boolean {
+  const badge = row.querySelector('[data-testid="tool-call-badge"]');
+  const button = badge?.querySelector("button");
+  if (!badge || !button || toolCallBody(row)) return false;
+  try {
+    button.click();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Picks the visible message box inside Paseo's virtualized history row.
  * The row wrapper carries the virtualizer's bottom gap, and the assistant
@@ -301,8 +454,13 @@ export type RevealMomentOptions = {
  * above/outside the actual chatbox. For user messages the rounded chat bubble
  * is the first child of the column that also holds the trailing time/actions;
  * for assistant messages the inner content wrapper tightly bounds the reply.
+ * Tool calls are process rows: once expanded, highlight their terminal/text
+ * body instead of the collapsed Shell header.
  */
 function messageHighlightTarget(row: ElementLike): ElementLike {
+  if (row.querySelector('[data-testid="tool-call-badge"]')) {
+    return toolCallBody(row) ?? row.firstElementChild ?? row;
+  }
   const userMessage = row.querySelector('[data-testid="user-message"]');
   if (userMessage) {
     const trailing = userMessage.querySelector('[data-testid="user-message-trailing-row"]');
@@ -426,14 +584,19 @@ const wait = (win: WindowLike, ms: number) =>
  */
 export async function revealMoment(options: RevealMomentOptions): Promise<boolean> {
   if (Platform.OS !== "web" || options.ids.length === 0) return false;
-  const deadline = Date.now() + 8000;
+  const deadline = Date.now() + 15000;
   let nextOutline = 0;
   let nextExpand = 0;
+  let jumpAttempts = 0;
+  let lastJumpedSeq: number | undefined;
 
   while (Date.now() < deadline) {
     const scrolls = visibleScrolls();
     const matching = scrolls.filter((scroll) => contextOf(scroll).agentId === options.agentId);
-    const scroll = matching[0] ?? scrolls[0];
+    // Avoid jumping or expanding a different chat's scroll container while Paseo
+    // is still transitioning to options.agentId.
+    const scroll =
+      matching[0] ?? scrolls.find((candidate) => !contextOf(candidate).agentId) ?? null;
     if (scroll) {
       let row = findRow(scroll, options.ids);
       if (!row && options.role === "tool" && Date.now() >= nextExpand) {
@@ -441,15 +604,34 @@ export async function revealMoment(options: RevealMomentOptions): Promise<boolea
         nextExpand = Date.now() + 600;
         row = findRow(scroll, options.ids);
       }
-      if (!row && Date.now() >= nextOutline) {
-        if (triggerOutlineJump(scroll, options.seq, options.promptSeq)) {
-          nextOutline = Date.now() + 1200;
+      const liveSeq = !row ? findLoadedSeq(scroll, options.ids) : undefined;
+      // As soon as Paseo has loaded the target row with its real live
+      // `timelineCursor.seq` (which may be `seqEnd` rather than `seqStart`),
+      // jump straight to that exact seq even if an earlier jump is cooling down.
+      const discoveredLiveSeq = liveSeq !== undefined && liveSeq !== lastJumpedSeq;
+      if (!row && (discoveredLiveSeq || Date.now() >= nextOutline)) {
+        const targetSeq =
+          liveSeq ??
+          (jumpAttempts >= 2 && options.promptSeq !== undefined ? options.promptSeq : options.seq);
+        if (triggerOutlineJump(scroll, targetSeq, options.promptSeq)) {
+          lastJumpedSeq = targetSeq;
+          jumpAttempts += 1;
+          nextOutline = Date.now() + (jumpAttempts === 1 ? 3500 : 4000);
         } else {
           nextOutline = Date.now() + 300;
         }
         row = findRow(scroll, options.ids);
       }
       if (row) {
+        if (options.role === "tool" && expandToolCall(row)) {
+          const expandDeadline = Date.now() + 500;
+          while (Date.now() < expandDeadline) {
+            await wait(window, 60);
+            const updated = findRow(scroll, options.ids);
+            if (updated) row = updated;
+            if (toolCallBody(row)) break;
+          }
+        }
         // Bring the highlighted message to the top of the chat viewport so the
         // bookmarked moment is the first thing you read.
         row.scrollIntoView({ block: "start", behavior: "auto" });

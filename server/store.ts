@@ -17,8 +17,14 @@ type Tombstones = Record<string, string>;
 type StoreState = { todos: ChatTodo[]; tombstones: Tombstones };
 
 const listeners = new Set<Listener>();
+const TOMBSTONE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 let cache: StoreState | null = null;
+let loadFailed = false;
 let mutationChain: Promise<unknown> = Promise.resolve();
+
+export function isStoreLoadFailed(): boolean {
+  return loadFailed;
+}
 
 export function storePath(): string {
   const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
@@ -65,6 +71,17 @@ function timestampOf(value: string | undefined): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function pruneTombstones(tombstones: Tombstones, nowMs = Date.now()): Tombstones {
+  const cutoff = nowMs - TOMBSTONE_RETENTION_MS;
+  const pruned: Tombstones = {};
+  for (const [id, stamp] of Object.entries(tombstones)) {
+    const time = timestampOf(stamp);
+    if (time > 0 && time < cutoff) continue;
+    pruned[id] = stamp;
+  }
+  return pruned;
+}
+
 /** Newest activity first, matching the panel's unshift/move-to-top behavior. */
 function compareTodos(left: ChatTodo, right: ChatTodo): number {
   const updatedDiff = timestampOf(right.updatedAt) - timestampOf(left.updatedAt);
@@ -79,16 +96,24 @@ async function load(): Promise<StoreState> {
   try {
     const raw = await fs.readFile(storePath(), "utf8");
     const parsed = storeFileSchema.safeParse(JSON.parse(raw));
-    cache = parsed.success
-      ? {
-          todos: parsed.data.todos,
-          tombstones: parsed.data.tombstones ?? {},
-        }
-      : { todos: [], tombstones: {} };
+    if (parsed.success) {
+      loadFailed = false;
+      cache = {
+        todos: parsed.data.todos,
+        tombstones: parsed.data.tombstones ?? {},
+      };
+    } else {
+      loadFailed = true;
+      console.error("[chat-todos] todos.json schema mismatch; refusing writes to protect data");
+      cache = { todos: [], tombstones: {} };
+    }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (code !== "ENOENT") {
+      loadFailed = true;
       console.error("[chat-todos] failed to read store, starting empty:", error);
+    } else {
+      loadFailed = false;
     }
     cache = { todos: [], tombstones: {} };
   }
@@ -98,7 +123,9 @@ async function load(): Promise<StoreState> {
 async function save(state: StoreState): Promise<void> {
   const path = storePath();
   await fs.mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${path}.${process.pid}.${Date.now()}.${Math.random()
+    .toString(36)
+    .slice(2, 8)}.tmp`;
   const payload: {
     version: 1;
     todos: ChatTodo[];
@@ -151,6 +178,9 @@ export function mutateTodos<T>(
 ): Promise<T> {
   const run = async (): Promise<T> => {
     const current = await load();
+    if (loadFailed) {
+      throw new Error("[chat-todos] store failed to load; refusing to overwrite todos.json");
+    }
     const draft = cloneTodos(current.todos);
     const outcome = update(draft);
     if (outcome.todos === undefined) return outcome.result;
@@ -175,7 +205,7 @@ export function mutateTodos<T>(
       }
     }
 
-    const next: StoreState = { todos: nextTodos, tombstones: nextTombstones };
+    const next: StoreState = { todos: nextTodos, tombstones: pruneTombstones(nextTombstones) };
     await save(next);
     cache = next;
     notify(next.todos);
@@ -202,6 +232,9 @@ export function mergeTodosFromShared(
 ): Promise<MergeSharedResult> {
   const run = async (): Promise<MergeSharedResult> => {
     const current = await load();
+    if (loadFailed) {
+      throw new Error("[chat-todos] store failed to load; refusing to overwrite todos.json");
+    }
     const tombstones: Tombstones = { ...current.tombstones };
     for (const [id, stamp] of Object.entries(remoteTombstones)) {
       const existing = tombstones[id];
@@ -248,11 +281,12 @@ export function mergeTodosFromShared(
       }
     }
 
+    const nextTombstones = pruneTombstones(tombstones);
     const todos = [...byId.values()].sort(compareTodos);
     const changed =
       stableStringify(todos) !== stableStringify(current.todos) ||
-      stableStringify(tombstones) !== stableStringify(current.tombstones);
-    const next: StoreState = { todos, tombstones };
+      stableStringify(nextTombstones) !== stableStringify(current.tombstones);
+    const next: StoreState = { todos, tombstones: nextTombstones };
     if (changed) {
       await save(next);
       cache = next;

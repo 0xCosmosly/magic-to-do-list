@@ -177,7 +177,11 @@ export async function fetchTimelineEntriesSinceAnchor(
   let epoch = page.epoch;
   let entries = page.entries as TimelineEntry[];
   let pages = 0;
+  const seenCursors = new Set<string>();
   while (page.hasOlder && page.startCursor && pages < 8) {
+    const cursorKey = `${page.startCursor.epoch}:${page.startCursor.seq}`;
+    if (seenCursors.has(cursorKey)) break;
+    seenCursors.add(cursorKey);
     const oldest = entries[0];
     if (!oldest) break;
     const sameEpoch = !anchor.epoch || !epoch || anchor.epoch === epoch;
@@ -197,7 +201,7 @@ export async function fetchTimelineEntriesSinceAnchor(
       limit: 100,
       wholeTurns: true,
     });
-    epoch = page.epoch;
+    if (page.error || page.epoch !== epoch) break;
     const older = page.entries as TimelineEntry[];
     if (older.length === 0) break;
     entries = [...older, ...entries];
@@ -377,6 +381,83 @@ export async function resolveLatestMoment(
     copy: entryCopy(entry.item, { userRequest }),
     source: itemCopySource(entry.item, userRequest),
     meta: metadata,
+  };
+}
+
+export type RevealTarget = {
+  role: TodoRole;
+  domIds: string[];
+  turnId?: string;
+  messageId?: string;
+  seq?: number;
+  promptSeq?: number;
+};
+
+/**
+ * A bookmark captured while a turn was still running points at the tool call
+ * that was on screen. When that turn has finished, reveal its final assistant
+ * reply (the text that answers the request) instead of the intermediate
+ * process row. Returns null when there is no later assistant text in the turn,
+ * so the caller can fall back to the original anchor.
+ */
+export async function resolveRevealTarget(
+  context: PluginHandlerContext,
+  input: {
+    agentId: string;
+    role: TodoRole;
+    turnId?: string;
+    messageId?: string;
+    callId?: string;
+    epoch?: string;
+    seqStart?: number;
+    seqEnd?: number;
+    promptSeq?: number;
+  },
+): Promise<RevealTarget | null> {
+  if (input.role !== "tool" || !input.turnId || !input.epoch || input.seqStart === undefined) {
+    return null;
+  }
+  const handle = context.paseo.agents.ref(input.agentId);
+  let cursor = { epoch: input.epoch, seq: input.seqStart };
+  let finalReply: TimelineEntry | undefined;
+  for (let pages = 0; pages < 8; pages += 1) {
+    const page = await handle.timeline.refetch({
+      direction: "after",
+      cursor,
+      limit: 100,
+    });
+    if (page.error || page.epoch !== input.epoch) break;
+    const entries = page.entries as TimelineEntry[];
+    if (entries.length === 0) break;
+    let leftTurn = false;
+    for (const entry of entries) {
+      if (entry.seqStart <= input.seqStart) continue;
+      if (entry.turnId && entry.turnId !== input.turnId) {
+        leftTurn = true;
+        continue;
+      }
+      if (
+        entry.turnId === input.turnId &&
+        entry.item.type === "assistant_message" &&
+        !isSkippableMessage(entry.item) &&
+        entry.item.text.trim()
+      ) {
+        finalReply = entry;
+      }
+    }
+    if (leftTurn || !page.hasNewer || !page.endCursor) break;
+    const next = { epoch: page.endCursor.epoch, seq: page.endCursor.seq };
+    if (next.epoch === cursor.epoch && next.seq <= cursor.seq) break;
+    cursor = next;
+  }
+  if (!finalReply || finalReply.item.type !== "assistant_message") return null;
+  return {
+    role: "assistant",
+    domIds: domIdsForEntry(finalReply),
+    turnId: input.turnId,
+    ...(finalReply.item.messageId ? { messageId: finalReply.item.messageId } : {}),
+    seq: finalReply.seqEnd,
+    ...(input.promptSeq !== undefined ? { promptSeq: input.promptSeq } : {}),
   };
 }
 

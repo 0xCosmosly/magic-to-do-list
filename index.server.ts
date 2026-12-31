@@ -7,6 +7,7 @@ import {
   rankTodosByImportanceRpc,
   recheckTodosRpc,
   removeTodoRpc,
+  resolveRevealTargetRpc,
   restoreClearedRpc,
   todosWatch,
   updateTodoRpc,
@@ -18,7 +19,7 @@ import {
   todoPreferencesWatch,
 } from "./shared/sync";
 import { handleAgentTurnAfter } from "./server/auto-add";
-import { handleAgentTurnBefore } from "./server/auto-clear";
+import { clearTurnDeterminationsForAgent, handleAgentTurnBefore } from "./server/auto-clear";
 import {
   handleAgentClosed,
   handleAgentPermissionAfter,
@@ -32,6 +33,7 @@ import {
   rankTodosByImportanceHandler,
   recheckTodosHandler,
   removeTodoHandler,
+  resolveRevealTargetHandler,
   restoreClearedHandler,
   updateTodoHandler,
   watchTodosHandler,
@@ -59,6 +61,7 @@ export default function contribute(server: PluginServerContext) {
   );
   server.handle(updateTodoRpc, updateTodoHandler);
   server.handle(removeTodoRpc, removeTodoHandler);
+  server.handle(resolveRevealTargetRpc, resolveRevealTargetHandler);
   server.handle(clearCompletedRpc, clearCompletedHandler);
   server.handle(restoreClearedRpc, restoreClearedHandler);
   server.handle(recheckTodosRpc, recheckTodosHandler);
@@ -77,9 +80,11 @@ export default function contribute(server: PluginServerContext) {
   });
   server.addHook("agent.close.after", async (event) => {
     handleAgentClosed(event);
+    clearTurnDeterminationsForAgent(event.agent.id);
   });
   server.addHook("agent.archive.after", async (event) => {
     handleAgentClosed(event);
+    clearTurnDeterminationsForAgent(event.agent.id);
   });
   const stopSync = startTodoSync(layoutSettings);
   return () => {

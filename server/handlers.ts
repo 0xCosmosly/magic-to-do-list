@@ -22,6 +22,7 @@ import {
   rankTodosByImportanceRpc,
   recheckTodosRpc,
   removeTodoRpc,
+  resolveRevealTargetRpc,
   restoreClearedRpc,
   todosWatch,
   updateTodoRpc,
@@ -35,6 +36,7 @@ import {
   agentMetadata,
   resolveLatestMoment,
   resolveMoment,
+  resolveRevealTarget,
   type AgentMeta,
 } from "./moments";
 import {
@@ -254,8 +256,7 @@ async function ensureProviderReady(
  * New todos appear immediately with a compact fallback title and summary.
  * Refine them with the hidden helper agent in the background and publish the
  * update so the panel does not wait seconds on every add. If the provider
- * cannot generate the copy, remove the optimistic todo instead of keeping an
- * item that will never be updated.
+ * cannot generate the copy, keep the fallback bookmark and clear copyPending.
  */
 function refineTodoCopy(
   context: PluginHandlerContext,
@@ -269,11 +270,12 @@ function refineTodoCopy(
     try {
       copy = await generateTodoCopy(context, meta, source, fallback);
     } catch (error) {
-      console.error("[chat-todos] removing todo after summary provider error:", error);
+      console.error("[chat-todos] keeping fallback todo after summary provider error:", error);
       await mutateTodos((draft) => {
-        const index = draft.findIndex((candidate) => candidate.id === todoId);
-        if (index < 0) return { result: undefined };
-        draft.splice(index, 1);
+        const current = draft.find((candidate) => candidate.id === todoId);
+        if (!current || !current.copyPending) return { result: undefined };
+        delete current.copyPending;
+        current.updatedAt = new Date().toISOString();
         return { result: undefined, todos: draft };
       });
       return;
@@ -401,6 +403,18 @@ export async function listTodosHandler(
   await syncPendingActions(context);
   await assignMissingTodoServerIds(context);
   return { todos: presentTodos(await listTodos()) };
+}
+
+export async function resolveRevealTargetHandler(
+  input: RpcInput<typeof resolveRevealTargetRpc>,
+  context: PluginHandlerContext,
+) {
+  try {
+    return { target: await resolveRevealTarget(context, input) };
+  } catch (error) {
+    console.error("[chat-todos] could not resolve reveal target:", error);
+    return { target: null };
+  }
 }
 
 export async function addTodoFromLatestHandler(

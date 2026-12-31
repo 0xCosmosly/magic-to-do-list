@@ -150,6 +150,13 @@ type TurnAddressalOutcome = {
 
 const turnDeterminations = new Map<string, Promise<TurnAddressalOutcome>>();
 
+export function clearTurnDeterminationsForAgent(agentId: string): void {
+  const prefix = `${agentId}:`;
+  for (const key of turnDeterminations.keys()) {
+    if (key.startsWith(prefix)) turnDeterminations.delete(key);
+  }
+}
+
 const emptyOutcome = (): TurnAddressalOutcome => ({
   checked: false,
   candidateCount: 0,
@@ -221,12 +228,14 @@ async function determineAddressedForTurn(
         id: `todo:${todo.id}`,
         title: todo.title,
         summary: todo.summary,
+        excerpt: todo.anchor.excerpt,
         tag: todo.tag,
       })),
       ...pendingCandidates.map((token) => ({
         id: token.candidateId,
         title: token.task.title,
         summary: token.task.summary,
+        excerpt: token.anchor.excerpt,
         tag: token.task.tag,
       })),
     ];
@@ -546,6 +555,7 @@ export async function recheckOpenTodos(
               id: job.todo.id,
               title: job.todo.title,
               summary: job.todo.summary,
+              excerpt: job.todo.anchor.excerpt,
               tag: job.todo.tag,
             },
           ],
