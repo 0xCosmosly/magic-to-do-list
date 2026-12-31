@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 - 2026-12-30
+## 0.1.1 - 2026-12-30
 
 ### Added
 - Resolve tool-call bookmarks to the final assistant reply when opening a finished turn (`resolveRevealTarget` RPC), falling back to expanding and highlighting the tool-call body.
