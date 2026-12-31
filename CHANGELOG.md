@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 - 2026-12-30
+
+### Fixed
+- Update `OVERVIEW.md` and `README.md` to note that addressal checks also send matching todo anchor excerpts to the helper agent, and that a failed summary generation keeps the fallback bookmark and clears `copyPending` instead of deleting the todo.
+
 ## 0.1.1 - 2026-12-30
 
 ### Added

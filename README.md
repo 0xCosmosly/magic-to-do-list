@@ -60,13 +60,13 @@ paseo plugin add git:0xCosmosly/magic-to-do-list
 No. Manual mode opens a form for you to type the title and summary, and no background helpers run.
 
 **What chat content is sent to my provider?**
-The hidden helper uses the chat's configured provider and model. It sends the latest moment's request, reply, and tool-call summaries when creating a todo; turn content when scoring a finished turn; the new user message and matching todo details when checking whether an item was addressed; and open todo titles, summaries, tags, chat names, notes, and timestamps when ranking by importance.
+The hidden helper uses the chat's configured provider and model. It sends the latest moment's request, reply, and tool-call summaries when creating a todo; turn content when scoring a finished turn; the new user message and matching todo titles, summaries, and anchor excerpts when checking whether an item was addressed; and open todo titles, summaries, tags, chat names, notes, and timestamps when ranking by importance.
 
 **Where is my data stored and synced?**
 Each computer keeps its local data under the Paseo home directory. Todos, preferences, and open or closed state sync through the shared Paseo `sidebar-sync.json` state, which Harness Sync carries between Macs via iCloud. Other sidebar keys in that file are preserved.
 
 **What happens if the provider fails?**
-A failed auto-add or title or summary helper leaves no new todo behind. A failed importance ranking returns the list to Recent and shows an error. Manual mode works without a provider.
+A failed auto-add leaves no new todo behind. If title or summary generation fails after you add a todo, the fallback bookmark stays and stops showing as pending. A failed importance ranking returns the list to Recent and shows an error. Manual mode works without a provider.
 
 **Does it work on my phone?**
 Yes. The panel, composer pill, `/todo`, and opening a chat work on iOS and Android. The full-screen Explorer never opens by itself on phones. Scrolling to and highlighting the exact message works on desktop and web only.

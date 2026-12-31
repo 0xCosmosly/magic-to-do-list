@@ -34,7 +34,7 @@ Magic To-Do List is a Paseo plugin that turns important moments in your chats in
 ## Data and limits
 
 - Magic To-Do List reads Paseo agent timelines to find message identity, excerpts, timestamps, turn content, and context for opening a bookmarked moment.
-- AI features send chat content to the chat's configured agent provider and model through a hidden helper agent. This includes the latest moment's request, reply, and tool-call summaries when creating a todo; turn content when scoring a finished turn; the new user message and matching todo titles and summaries when checking whether an item was addressed; and todo titles, summaries, tags, chat names, notes, and timestamps when ranking by importance.
+- AI features send chat content to the chat's configured agent provider and model through a hidden helper agent. This includes the latest moment's request, reply, and tool-call summaries when creating a todo; turn content when scoring a finished turn; the new user message and matching todo titles, summaries, and anchor excerpts when checking whether an item was addressed; and todo titles, summaries, tags, chat names, notes, and timestamps when ranking by importance.
 - The plugin makes no external network requests of its own. Local data lives under the Paseo home directory on each computer, and cross-computer sync uses the shared Paseo `sidebar-sync.json` state. The open or closed sidebar state is shared across connected clients through host settings.
 - Auto-add and auto-clearing depend on Paseo turn events. Turns without a reported turn ID, or turns replaced by a newer turn before they are read, are skipped.
 - Scrolling to and highlighting a bookmarked row relies on Paseo's desktop and web chat layout and may need an update if that layout changes.
